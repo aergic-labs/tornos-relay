@@ -20,6 +20,7 @@ const els = {
   editsBadge: $("edits-badge"),
   permissionCard: $("permission-card"),
   composer: $("composer"),
+  composerGrip: $("composer-grip"),
   promptInput: $("prompt-input"),
   sendBtn: $("send-btn"),
   stopBtn: $("stop-btn"),
@@ -27,6 +28,7 @@ const els = {
   modelBtn: $("model-btn"),
   busyLabel: $("busy-label"),
   ctxBtn: $("ctx-btn"),
+  ctxArc: $("ctx-arc"),
   ctxLabel: $("ctx-label"),
   modelSheet: $("model-sheet"),
   modelList: $("model-list"),
@@ -47,6 +49,7 @@ const state = {
   usage: null,
   modelTab: "chat",
   sheet: null,
+  manualHeight: false,
   busy: false,
   compacting: false,
   lastSeq: 0,
@@ -147,8 +150,10 @@ function setStatusUI() {
   els.modelBtn.classList.toggle("hidden", !state.models.length);
   els.busyLabel.textContent = state.compacting ? "Compacting..." : state.busy ? "Working..." : "";
   renderCtxButton();
-  els.stopBtn.classList.toggle("hidden", !state.busy && !state.compacting);
-  els.sendBtn.disabled = !state.hostOnline;
+  const active = state.busy || state.compacting;
+  els.stopBtn.classList.toggle("hidden", !active);
+  els.sendBtn.classList.toggle("hidden", active);
+  els.sendBtn.disabled = !state.hostOnline || active;
   els.offlineBanner.classList.toggle("hidden", state.hostOnline || !state.authenticated);
 
   if (!state.authenticated) {
@@ -248,9 +253,11 @@ function renderTranscript() {
     article.appendChild(speaker);
 
     const blocks = m.blocks || [];
+    let renderedAny = false;
     for (const b of blocks) {
       if (b.kind === "thinking") {
         if (!(b.text || "").trim()) continue;
+        renderedAny = true;
         const details = document.createElement("details");
         details.className = "thinking-block";
         if (b._open) details.open = true;
@@ -264,39 +271,64 @@ function renderTranscript() {
         article.appendChild(details);
       } else if (b.kind === "text") {
         if (!(b.text || "").trim()) continue;
+        renderedAny = true;
         const div = document.createElement("div");
         div.className = "msg-text";
         div.innerHTML = renderMarkdown(b.text);
         article.appendChild(div);
       } else if (b.kind === "tool") {
+        renderedAny = true;
+        const isRunning = b.status === "running";
+        const isErr = b.status === "error" || b.isError;
         const row = document.createElement("div");
-        row.className = `tool-row ${b.status === "error" || b.isError ? "error" : ""}`;
+        row.className = `tool-row${isErr ? " error" : isRunning ? " running" : ""}`;
         const main = document.createElement("div");
         main.className = "tool-row-main";
-        const statusTag = b.status === "running" ? "..." : b.status === "error" || b.isError ? "failed" : "ok";
         const prog = b.progress ? ` (${b.progress})` : "";
-        main.innerHTML = `<span class="tool-name">${esc(b.name)}</span>${esc(b.summary || "")}${esc(prog)} · ${statusTag}`;
+        main.innerHTML = `<span class="tool-name">${esc(b.name)}</span>${esc(b.summary || "")}${esc(prog)}`;
         row.appendChild(main);
-        if (b.status === "running" && (b.name === "subagent" || b.name === "bash") && b.toolCallId) {
-          const stop = document.createElement("button");
-          stop.type = "button";
-          stop.className = "tool-stop-btn";
-          stop.textContent = "Stop";
-          stop.addEventListener("click", () => {
-            sendUp({
-              type: b.name === "subagent" ? "killSubagent" : "killBash",
-              toolCallId: b.toolCallId,
+
+        const right = document.createElement("div");
+        right.className = "tool-row-right";
+        if (isRunning) {
+          const spin = document.createElement("span");
+          spin.className = "tool-spinner";
+          spin.setAttribute("aria-label", "Running");
+          right.appendChild(spin);
+          if ((b.name === "subagent" || b.name === "bash") && b.toolCallId) {
+            const stop = document.createElement("button");
+            stop.type = "button";
+            stop.className = "tool-stop-btn";
+            stop.textContent = "Stop";
+            stop.addEventListener("click", () => {
+              sendUp({
+                type: b.name === "subagent" ? "killSubagent" : "killBash",
+                toolCallId: b.toolCallId,
+              });
             });
-          });
-          row.appendChild(stop);
+            right.appendChild(stop);
+          }
+        } else {
+          const status = document.createElement("span");
+          status.textContent = isErr ? "failed" : "ok";
+          right.appendChild(status);
         }
+        row.appendChild(right);
         article.appendChild(row);
       } else if (b.kind === "error") {
+        renderedAny = true;
         const box = document.createElement("div");
         box.className = "error-box";
         box.textContent = b.text || "Error";
         article.appendChild(box);
       }
+    }
+
+    if (!m._done && !renderedAny) {
+      const working = document.createElement("div");
+      working.className = "working-indicator";
+      working.innerHTML = '<span class="working-dot"></span><span>Working...</span>';
+      article.appendChild(working);
     }
 
     if (m._done && m._stopReason !== "aborted" && m._stopReason !== "error") {
@@ -697,16 +729,61 @@ els.logoutBtn.addEventListener("click", async () => {
 
 els.composer.addEventListener("submit", (ev) => {
   ev.preventDefault();
+  if (state.busy || state.compacting || !state.hostOnline) return;
   const text = els.promptInput.value;
   if (!text.trim()) return;
   sendPrompt(text);
   els.promptInput.value = "";
-  els.promptInput.style.height = "auto";
+  if (!state.manualHeight) {
+    els.promptInput.style.height = "auto";
+  }
 });
 
 els.promptInput.addEventListener("input", () => {
+  if (state.manualHeight) return;
   els.promptInput.style.height = "auto";
   els.promptInput.style.height = `${Math.min(150, els.promptInput.scrollHeight)}px`;
+});
+
+// Drag the top grip to resize the composer taller/shorter; double-click resets.
+els.composerGrip.addEventListener("pointerdown", (ev) => {
+  ev.preventDefault();
+  state.manualHeight = true;
+  const keepBottom = state.follow;
+  els.composerGrip.classList.add("dragging");
+  els.composerGrip.setPointerCapture(ev.pointerId);
+  els.promptInput.style.maxHeight = "none";
+  const startY = ev.clientY;
+  const startH = els.promptInput.offsetHeight;
+  const onMove = (e) => {
+    const h = Math.max(44, Math.min(360, startH + (startY - e.clientY)));
+    els.promptInput.style.height = `${h}px`;
+    if (keepBottom) {
+      els.transcript.scrollTop = els.transcript.scrollHeight;
+      state.follow = true;
+    }
+  };
+  const onUp = () => {
+    els.composerGrip.classList.remove("dragging");
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onUp);
+  };
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onUp);
+});
+
+els.composerGrip.addEventListener("dblclick", () => {
+  const keepBottom = state.follow;
+  state.manualHeight = false;
+  els.promptInput.style.maxHeight = "";
+  els.promptInput.style.height = "auto";
+  els.promptInput.style.height = `${Math.min(150, els.promptInput.scrollHeight)}px`;
+  if (keepBottom) {
+    els.transcript.scrollTop = els.transcript.scrollHeight;
+    state.follow = true;
+  }
 });
 
 els.promptInput.addEventListener("keydown", (ev) => {
@@ -732,6 +809,8 @@ function openSheet(name) {
     closeSheets();
     return;
   }
+  // The button shows the chat model, so always open on the chat tab.
+  if (name === "model") state.modelTab = "chat";
   state.sheet = name;
   els.modelSheet.classList.toggle("hidden", name !== "model");
   els.ctxSheet.classList.toggle("hidden", name !== "ctx");
@@ -784,8 +863,14 @@ function renderCtxButton() {
     return;
   }
   els.ctxBtn.classList.remove("hidden");
-  const pct = Math.max(0, Math.min(100, Math.round((u.tokens / u.contextWindow) * 100)));
-  els.ctxLabel.textContent = `Context ${pct}%`;
+  const ratio = Math.max(0, Math.min(1, u.tokens / u.contextWindow));
+  const pct = Math.round(ratio * 100);
+  const circumference = 2 * Math.PI * 6.6;
+  els.ctxArc.style.strokeDasharray = circumference.toFixed(2);
+  els.ctxArc.style.strokeDashoffset = (circumference * (1 - ratio)).toFixed(2);
+  els.ctxArc.classList.toggle("warn", pct >= 75 && pct < 90);
+  els.ctxArc.classList.toggle("high", pct >= 90);
+  els.ctxLabel.textContent = `${pct}%`;
 }
 
 function renderCtxSheet() {
@@ -843,5 +928,13 @@ els.transcript.addEventListener("scroll", () => {
   const t = els.transcript;
   state.follow = t.scrollHeight - t.scrollTop - t.clientHeight < 60;
 });
+
+if (typeof ResizeObserver === "function") {
+  new ResizeObserver(() => {
+    if (state.follow) {
+      els.transcript.scrollTop = els.transcript.scrollHeight;
+    }
+  }).observe(els.transcript);
+}
 
 boot();
