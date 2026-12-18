@@ -24,7 +24,16 @@ const els = {
   sendBtn: $("send-btn"),
   stopBtn: $("stop-btn"),
   modelLabel: $("model-label"),
+  modelBtn: $("model-btn"),
   busyLabel: $("busy-label"),
+  ctxBtn: $("ctx-btn"),
+  ctxLabel: $("ctx-label"),
+  modelSheet: $("model-sheet"),
+  modelList: $("model-list"),
+  ctxSheet: $("ctx-sheet"),
+  ctxSummary: $("ctx-summary"),
+  compactBtn: $("compact-btn"),
+  sheetTabs: Array.from(document.querySelectorAll(".sheet-tab")),
 };
 
 const state = {
@@ -32,6 +41,12 @@ const state = {
   hostOnline: false,
   workspaceName: "",
   modelLabel: "",
+  modelKey: null,
+  subagentKey: null,
+  models: [],
+  usage: null,
+  modelTab: "chat",
+  sheet: null,
   busy: false,
   compacting: false,
   lastSeq: 0,
@@ -128,8 +143,10 @@ function fmtTurnUsage(tu) {
 
 function setStatusUI() {
   els.workspaceName.textContent = state.workspaceName || "";
-  els.modelLabel.textContent = state.modelLabel || "";
+  els.modelLabel.textContent = state.modelLabel || "Model";
+  els.modelBtn.classList.toggle("hidden", !state.models.length);
   els.busyLabel.textContent = state.compacting ? "Compacting..." : state.busy ? "Working..." : "";
+  renderCtxButton();
   els.stopBtn.classList.toggle("hidden", !state.busy && !state.compacting);
   els.sendBtn.disabled = !state.hostOnline;
   els.offlineBanner.classList.toggle("hidden", state.hostOnline || !state.authenticated);
@@ -345,9 +362,14 @@ function applyDownFrame(frame) {
   switch (frame.type) {
     case "state":
       state.modelLabel = frame.modelLabel || "";
+      state.modelKey = frame.modelKey || null;
+      state.subagentKey = frame.subagentKey || null;
+      state.models = Array.isArray(frame.models) ? frame.models : [];
+      state.usage = frame.usage || null;
       state.busy = Boolean(frame.busy);
       state.compacting = Boolean(frame.compacting);
       setStatusUI();
+      if (state.sheet) renderSheet();
       break;
     case "cleared":
       state.messages = [];
@@ -696,6 +718,125 @@ els.promptInput.addEventListener("keydown", (ev) => {
 
 els.stopBtn.addEventListener("click", () => {
   sendUp({ type: "cancel" });
+});
+
+// Model and context sheets.
+function closeSheets() {
+  state.sheet = null;
+  els.modelSheet.classList.add("hidden");
+  els.ctxSheet.classList.add("hidden");
+}
+
+function openSheet(name) {
+  if (state.sheet === name) {
+    closeSheets();
+    return;
+  }
+  state.sheet = name;
+  els.modelSheet.classList.toggle("hidden", name !== "model");
+  els.ctxSheet.classList.toggle("hidden", name !== "ctx");
+  renderSheet();
+}
+
+function renderSheet() {
+  if (state.sheet === "model") renderModelList();
+  if (state.sheet === "ctx") renderCtxSheet();
+}
+
+function renderModelList() {
+  for (const tab of els.sheetTabs) {
+    tab.classList.toggle("active", tab.dataset.tab === state.modelTab);
+  }
+  const rows = [];
+  if (state.modelTab === "subagent") {
+    rows.push({
+      key: null,
+      label: "Same as chat",
+      meta: "",
+      selected: !state.subagentKey,
+    });
+  }
+  for (const m of state.models) {
+    rows.push({
+      key: m.key,
+      label: m.label,
+      meta: m.provider,
+      selected:
+        state.modelTab === "chat" ? m.key === state.modelKey : m.key === state.subagentKey,
+    });
+  }
+  els.modelList.innerHTML = rows
+    .map(
+      (row) => `<button type="button" class="sheet-item${row.selected ? " selected" : ""}" data-key="${esc(
+        row.key ?? "",
+      )}">
+        <span>${esc(row.label)}</span>
+        ${row.meta ? `<span class="sheet-item-meta">${esc(row.meta)}</span>` : ""}
+      </button>`,
+    )
+    .join("");
+}
+
+function renderCtxButton() {
+  const u = state.usage;
+  if (!u || !u.contextWindow) {
+    els.ctxBtn.classList.add("hidden");
+    return;
+  }
+  els.ctxBtn.classList.remove("hidden");
+  const pct = Math.max(0, Math.min(100, Math.round((u.tokens / u.contextWindow) * 100)));
+  els.ctxLabel.textContent = `Context ${pct}%`;
+}
+
+function renderCtxSheet() {
+  const u = state.usage;
+  if (!u || !u.contextWindow) {
+    els.ctxSummary.textContent = "Context size unknown yet.";
+  } else {
+    const pct = Math.max(0, Math.min(100, Math.round((u.tokens / u.contextWindow) * 100)));
+    els.ctxSummary.textContent = `${pct}%${u.approximate ? " approximate" : ""} · ${fmtTokens(
+      u.tokens,
+    )} / ${fmtTokens(u.contextWindow)}`;
+  }
+  els.compactBtn.disabled = state.compacting || state.busy;
+  els.compactBtn.textContent = state.compacting ? "Compacting..." : "Compact context";
+}
+
+els.modelBtn.addEventListener("click", () => openSheet("model"));
+els.ctxBtn.addEventListener("click", () => openSheet("ctx"));
+
+for (const tab of els.sheetTabs) {
+  tab.addEventListener("click", () => {
+    state.modelTab = tab.dataset.tab === "subagent" ? "subagent" : "chat";
+    renderModelList();
+  });
+}
+
+els.modelList.addEventListener("click", (ev) => {
+  const btn = ev.target.closest(".sheet-item");
+  if (!btn) return;
+  const key = btn.dataset.key || null;
+  if (state.modelTab === "chat") {
+    if (key) sendUp({ type: "setModel", key });
+  } else {
+    sendUp({ type: "setSubagentModel", key });
+  }
+  closeSheets();
+});
+
+els.compactBtn.addEventListener("click", () => {
+  sendUp({ type: "compact" });
+  closeSheets();
+});
+
+document.addEventListener("click", (ev) => {
+  if (!state.sheet) return;
+  if (ev.target.closest(".sheet") || ev.target.closest(".meta-btn")) return;
+  closeSheets();
+});
+
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") closeSheets();
 });
 
 els.transcript.addEventListener("scroll", () => {

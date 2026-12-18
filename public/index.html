@@ -85,9 +85,33 @@
               </button>
             </form>
             <div id="meta-bar" class="meta-bar">
-              <span id="model-label" class="muted"></span>
+              <button id="model-btn" class="meta-btn" type="button" aria-haspopup="menu">
+                <span id="model-label">Model</span>
+                <svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
               <span id="busy-label" class="muted"></span>
+              <button id="ctx-btn" class="meta-btn hidden" type="button" aria-haspopup="menu">
+                <span id="ctx-label">Context</span>
+                <svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
             </div>
+          </div>
+
+          <div id="model-sheet" class="sheet hidden" role="menu">
+            <div class="sheet-tabs">
+              <button class="sheet-tab active" type="button" data-tab="chat">Chat</button>
+              <button class="sheet-tab" type="button" data-tab="subagent">Subagent</button>
+            </div>
+            <div id="model-list" class="sheet-list"></div>
+          </div>
+
+          <div id="ctx-sheet" class="sheet hidden" role="menu">
+            <div id="ctx-summary" class="sheet-line"></div>
+            <button id="compact-btn" class="sheet-item" type="button">Compact context</button>
           </div>
         </div>
       </section>
