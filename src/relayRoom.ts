@@ -184,8 +184,8 @@ export class RelayRoom extends DurableObject<Env> {
     if (code) {
       ok = await this.consumePairCode(code);
     } else if (token) {
-      const expected = this.env.TORNOS_TOKEN;
-      ok = typeof expected === "string" && expected.length > 0 && (await constantTimeEqual(token, expected));
+      const expected = typeof this.env.TORNOS_TOKEN === "string" ? this.env.TORNOS_TOKEN.trim() : "";
+      ok = expected.length > 0 && (await constantTimeEqual(token.trim(), expected));
     }
     if (!ok) return this.recordPairFailure(limitKey, "Invalid code or token");
 
@@ -269,10 +269,10 @@ export class RelayRoom extends DurableObject<Env> {
       ws.close(1008, "Invalid token");
       return;
     }
-    const token = typeof msg.token === "string" ? msg.token : "";
-    const expected = this.env.TORNOS_TOKEN;
+    const token = typeof msg.token === "string" ? msg.token.trim() : "";
+    const expected = typeof this.env.TORNOS_TOKEN === "string" ? this.env.TORNOS_TOKEN.trim() : "";
     const tokenOk =
-      typeof expected === "string" && expected.length > 0 && (await constantTimeEqual(token, expected));
+      expected.length > 0 && (await constantTimeEqual(token, expected));
     if (!tokenOk) {
       ws.send(JSON.stringify({ type: "authError", error: "Invalid token" }));
       ws.close(1008, "Invalid token");
