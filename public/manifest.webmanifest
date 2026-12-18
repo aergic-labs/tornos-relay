@@ -1,0 +1,15 @@
+{
+  "name": "Tornos Remote",
+  "short_name": "Tornos",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#131519",
+  "theme_color": "#131519",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
