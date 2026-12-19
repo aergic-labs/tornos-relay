@@ -19,7 +19,7 @@ Trigger first-time bootstrap and read the one-time code from the server terminal
 curl http://localhost:8787/api/bootstrap
 ```
 
-The server prints a single-use 5-minute bootstrap code to stdout (`[tornos-relay] Bootstrap code: ...`). In Tornos, open `tornos: Tools -> Remote Control` -> **Self-hosted**, enter `http://localhost:8787` and the bootstrap code, and click **Pair host**. Tornos registers its Ed25519 public key (stored in DO SQLite), connects, and shows the pairing QR code. Restarts need nothing.
+The server prints a single-use 5-minute bootstrap code to stdout (`[tornos-relay] Bootstrap code: ...`). In Tornos, open `tornos: Tools -> Remote Control` -> **Self-hosted**, enter `http://localhost:8787` and the bootstrap code, and click **Pair host**. Tornos registers its hybrid Ed25519 + ML-DSA-65 public key (stored in DO SQLite), connects, and shows the pairing QR code. Restarts need nothing.
 
 **Phones need HTTPS.** Session cookies are `Secure`, so browsers only keep them over `https://` or on `localhost`. A phone hitting `http://192.168.1.20:8787` pairs, then looks signed out right away. Put TLS in front before testing from a phone.
 

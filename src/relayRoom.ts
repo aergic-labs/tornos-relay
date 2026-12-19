@@ -1,13 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   constantTimeEqual,
-  importEd25519PublicKey,
   parseCookie,
+  parseHybridPublicKey,
   randomHex,
   randomToken,
   sha256Hex,
   signSessionCookie,
-  verifyEd25519,
+  verifyHybridSignature,
   verifySessionCookie,
 } from "./auth.js";
 import type { Env } from "./index.js";
@@ -280,7 +280,7 @@ export class RelayRoom extends DurableObject<Env> {
     const payload = parseJson(await request.text().catch(() => ""));
     const code = typeof payload?.code === "string" ? payload.code.trim() : "";
     const pubkey = typeof payload?.pubkey === "string" ? payload.pubkey.trim() : "";
-    if (!code || !pubkey || !(await importEd25519PublicKey(pubkey))) {
+    if (!code || !pubkey || !(await parseHybridPublicKey(pubkey))) {
       return this.recordPairFailure(limitKey, "Invalid bootstrap code or host key");
     }
 
@@ -395,7 +395,7 @@ export class RelayRoom extends DurableObject<Env> {
     const sigOk =
       keyMatches &&
       signature.length > 0 &&
-      (await verifyEd25519(expected, `tornos-host-auth:v1:${nonce}:${workspaceId}`, signature));
+      (await verifyHybridSignature(expected, `tornos-host-auth:v2:${nonce}:${workspaceId}`, signature));
     if (!sigOk) {
       ws.send(JSON.stringify({ type: "authError", error: "Invalid host key" }));
       ws.close(1008, "Invalid host key");
@@ -450,7 +450,7 @@ export class RelayRoom extends DurableObject<Env> {
     }
     if (msg.type === "rotateHostKey") {
       const nextPub = typeof msg.newPubkey === "string" ? msg.newPubkey.trim() : "";
-      if (!nextPub || !(await importEd25519PublicKey(nextPub))) {
+      if (!nextPub || !(await parseHybridPublicKey(nextPub))) {
         ws.send(JSON.stringify({ type: "hostKeyRotateError", reqId: msg.reqId, error: "Invalid public key" }));
         return;
       }

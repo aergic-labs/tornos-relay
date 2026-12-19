@@ -1,4 +1,9 @@
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
+
 const encoder = new TextEncoder();
+const HYBRID_PUBKEY_PREFIX = "ed25519-mldsa65:";
+const MLDSA65_PUB_LEN = 1952;
+const MLDSA65_SIG_LEN = 3309;
 
 export function hex(bytes: Uint8Array): string {
   let out = "";
@@ -86,28 +91,45 @@ export function parseCookie(header: string | null, name: string): string | null 
   return null;
 }
 
-/** Validates and imports a raw 32-byte base64url Ed25519 public key. */
-export async function importEd25519PublicKey(pubkeyB64: string): Promise<CryptoKey | null> {
+/** Validates a hybrid `ed25519-mldsa65:<ed32B>.<pq1952B>` public key. */
+export async function parseHybridPublicKey(
+  pubkey: string,
+): Promise<{ edKey: CryptoKey; pqPub: Uint8Array } | null> {
   try {
-    const raw = fromBase64Url(pubkeyB64.trim());
-    if (raw.byteLength !== 32) return null;
-    return await crypto.subtle.importKey("raw", raw, "Ed25519", false, ["verify"]);
+    const trimmed = pubkey.trim();
+    if (!trimmed.startsWith(HYBRID_PUBKEY_PREFIX)) return null;
+    const rest = trimmed.slice(HYBRID_PUBKEY_PREFIX.length);
+    const dot = rest.indexOf(".");
+    if (dot <= 0 || dot === rest.length - 1) return null;
+    const edRaw = fromBase64Url(rest.slice(0, dot));
+    const pqPub = fromBase64Url(rest.slice(dot + 1));
+    if (edRaw.byteLength !== 32 || pqPub.byteLength !== MLDSA65_PUB_LEN) return null;
+    const edKey = await crypto.subtle.importKey("raw", edRaw, "Ed25519", false, ["verify"]);
+    return { edKey, pqPub };
   } catch {
     return null;
   }
 }
 
-export async function verifyEd25519(
-  pubkeyB64: string,
+/** Requires BOTH Ed25519 and ML-DSA-65 signatures to verify. */
+export async function verifyHybridSignature(
+  pubkey: string,
   message: string,
-  signatureB64: string,
+  signature: string,
 ): Promise<boolean> {
   try {
-    const key = await importEd25519PublicKey(pubkeyB64);
-    if (!key) return false;
-    const sig = fromBase64Url(signatureB64.trim());
-    if (sig.byteLength !== 64) return false;
-    return await crypto.subtle.verify("Ed25519", key, sig, encoder.encode(message));
+    const parsed = await parseHybridPublicKey(pubkey);
+    if (!parsed) return false;
+    const trimmed = signature.trim();
+    const dot = trimmed.indexOf(".");
+    if (dot <= 0 || dot === trimmed.length - 1) return false;
+    const edSig = fromBase64Url(trimmed.slice(0, dot));
+    const pqSig = fromBase64Url(trimmed.slice(dot + 1));
+    if (edSig.byteLength !== 64 || pqSig.byteLength !== MLDSA65_SIG_LEN) return false;
+    const msgBytes = encoder.encode(message);
+    const edOk = await crypto.subtle.verify("Ed25519", parsed.edKey, edSig, msgBytes);
+    if (!edOk) return false;
+    return ml_dsa65.verify(pqSig, msgBytes, parsed.pqPub);
   } catch {
     return false;
   }

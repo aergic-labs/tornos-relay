@@ -1,6 +1,6 @@
 # Deploy from your own fork or clone
 
-You own the Worker and the repo. Three ways to get it live, pick one. No secrets are required: the relay pairs with your VS Code Ed25519 public key via a one-time bootstrap code.
+You own the Worker and the repo. Three ways to get it live, pick one. No secrets are required: the relay pairs with your VS Code hybrid Ed25519 + ML-DSA-65 public key via a one-time bootstrap code.
 
 Tip: change `"name"` in `wrangler.jsonc` from `"tornos-relay"` to a non-predictable two-word name (like `"cedar-lantern"`) so your hostname does not stand out in Certificate Transparency logs.
 
