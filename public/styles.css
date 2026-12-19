@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #131519;
   --surface: #1b1f26;
   --surface-2: #222731;
@@ -347,9 +348,23 @@ body {
 }
 
 .thinking-block summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   cursor: pointer;
   user-select: none;
   font-style: italic;
+  list-style: none;
+}
+.thinking-block summary::-webkit-details-marker {
+  display: none;
+}
+.thinking-chevron {
+  flex-shrink: 0;
+  transition: transform 0.12s ease;
+}
+.thinking-block:not([open]) .thinking-chevron {
+  transform: rotate(-90deg);
 }
 
 .thinking-body {
@@ -493,13 +508,13 @@ body {
 .bottom-dock {
   position: relative;
   flex: 0 0 auto;
-  border-top: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--bg);
   padding-bottom: max(10px, env(safe-area-inset-bottom));
 }
 
 .composer-grip {
-  height: 12px;
+  height: 10px;
+  margin-top: 2px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -509,10 +524,10 @@ body {
 }
 .composer-grip::before {
   content: "";
-  width: 38px;
+  width: 34px;
   height: 3px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.12);
   transition: background 0.15s ease;
 }
 .composer-grip:hover::before,
@@ -531,12 +546,73 @@ body {
 }
 
 .edits-badge {
-  font-size: 12px;
-  color: var(--muted);
-  padding: 5px 10px;
+  display: flex;
+  flex-direction: column;
+  font-size: 12.5px;
+  color: var(--fg);
+  padding: 0;
   border-radius: 8px;
-  background: var(--surface-2);
+  background: var(--bg);
   border: 1px solid var(--border);
+  overflow: hidden;
+}
+.edits-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  background: transparent;
+  border: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.edits-head:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.edits-chevron {
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: transform 0.12s ease;
+}
+.edits-chevron.collapsed {
+  transform: rotate(-90deg);
+}
+.edits-list {
+  border-top: 1px solid var(--border);
+  padding: 4px 0;
+}
+.edits-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 24px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.edits-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+.edits-badge .edits-count {
+  color: var(--muted);
+}
+.edits-badge .edits-added {
+  color: var(--green);
+}
+.edits-badge .edits-removed {
+  color: var(--red);
+}
+.edits-badge .edits-hint {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11.5px;
 }
 
 .permission-card {
@@ -600,37 +676,47 @@ body {
 }
 
 .composer {
+  margin: 0;
+}
+
+.composer-box {
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  transition: border-color 0.15s ease;
+}
+
+.composer-box:focus-within {
+  border-color: var(--accent);
 }
 
 .composer textarea {
-  flex: 1;
+  width: 100%;
   min-height: 44px;
   max-height: 150px;
   resize: none;
   font-family: var(--sans);
-  font-size: 16px;
-  line-height: 1.4;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--bg);
+  font-size: 15px;
+  line-height: 1.45;
+  padding: 4px 12px 6px;
+  border: none;
+  outline: none;
+  background: transparent;
   color: var(--fg);
 }
 
-.composer textarea:focus {
-  outline: none;
-  border-color: var(--accent);
+.composer textarea::placeholder {
+  color: var(--muted);
 }
 
 .btn-send,
 .btn-stop {
   flex: 0 0 auto;
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -639,8 +725,8 @@ body {
 }
 
 .btn-send {
-  background: rgba(255, 255, 255, 0.1);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   color: var(--fg);
 }
 
@@ -668,31 +754,40 @@ body {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   font-size: 12.5px;
-  padding-bottom: 2px;
+  padding: 2px 8px 8px;
 }
-.meta-bar #busy-label {
+.meta-spacer {
   flex: 1;
-  font-size: 11.5px;
 }
 .meta-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  max-width: 60%;
-  padding: 4px 10px;
+  gap: 5px;
+  min-height: 30px;
+  max-width: 58%;
+  padding: 4px 8px;
   border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--fg);
   font: inherit;
   cursor: pointer;
 }
 .meta-btn:hover {
-  border-color: var(--accent);
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.07);
+}
+#ctx-btn {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+}
+#ctx-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.3);
 }
 .meta-btn #model-label,
 .meta-btn #ctx-label {
@@ -725,31 +820,6 @@ body {
 }
 .ctx-arc.high {
   stroke: var(--red);
-}
-
-/* Dark scrollbars */
-.transcript,
-.sheet {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
-}
-.transcript::-webkit-scrollbar,
-.sheet::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-.transcript::-webkit-scrollbar-track,
-.sheet::-webkit-scrollbar-track {
-  background: transparent;
-}
-.transcript::-webkit-scrollbar-thumb,
-.sheet::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
-  border-radius: 4px;
-}
-.transcript::-webkit-scrollbar-thumb:hover,
-.sheet::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.28);
 }
 
 /* Working indicator for empty in-flight assistant turn */
@@ -799,9 +869,9 @@ body {
   max-width: 100%;
 }
 .sheet-ctx {
-  right: 0;
+  right: 48px;
   width: 230px;
-  max-width: 100%;
+  max-width: calc(100% - 16px);
   padding: 10px;
 }
 .sheet-tabs {

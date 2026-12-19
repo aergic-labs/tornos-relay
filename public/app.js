@@ -26,7 +26,6 @@ const els = {
   stopBtn: $("stop-btn"),
   modelLabel: $("model-label"),
   modelBtn: $("model-btn"),
-  busyLabel: $("busy-label"),
   ctxBtn: $("ctx-btn"),
   ctxArc: $("ctx-arc"),
   ctxLabel: $("ctx-label"),
@@ -56,6 +55,7 @@ const state = {
   messages: [],
   permission: null,
   editsSummary: null,
+  editsOpen: false,
   follow: true,
   ws: null,
   pingTimer: null,
@@ -148,7 +148,6 @@ function setStatusUI() {
   els.workspaceName.textContent = state.workspaceName || "";
   els.modelLabel.textContent = state.modelLabel || "Model";
   els.modelBtn.classList.toggle("hidden", !state.models.length);
-  els.busyLabel.textContent = state.compacting ? "Compacting..." : state.busy ? "Working..." : "";
   renderCtxButton();
   const active = state.busy || state.compacting;
   els.stopBtn.classList.toggle("hidden", !active);
@@ -175,7 +174,34 @@ function renderEdits() {
     return;
   }
   els.editsBadge.classList.remove("hidden");
-  els.editsBadge.textContent = `${e.count} staged ${e.count === 1 ? "edit" : "edits"} in VS Code (+${e.added} -${e.removed})`;
+  const files = Array.isArray(e.files) ? e.files : [];
+  const rows = state.editsOpen
+    ? `<div class="edits-list">${files
+        .map(
+          (f) => `<div class="edits-row">
+            <span class="edits-path" title="${esc(f.path)}">${esc(f.path)}</span>
+            <span class="edits-added">+${f.added}</span>
+            <span class="edits-removed">−${f.removed}</span>
+          </div>`,
+        )
+        .join("")}</div>`
+    : "";
+  els.editsBadge.innerHTML = `<button class="edits-head" type="button" aria-expanded="${
+    state.editsOpen ? "true" : "false"
+  }">
+    <svg class="edits-chevron${state.editsOpen ? "" : " collapsed"}" viewBox="0 0 16 16" width="10" height="10" aria-hidden="true">
+      <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    <span>Edits</span>
+    <span class="edits-count">· ${e.count} ${e.count === 1 ? "file" : "files"}</span>
+    <span class="edits-added">+${e.added}</span>
+    <span class="edits-removed">−${e.removed}</span>
+  </button>${rows}`;
+  els.editsBadge.onclick = (ev) => {
+    if (ev.target.closest(".edits-row")) return;
+    state.editsOpen = !state.editsOpen;
+    renderEdits();
+  };
 }
 
 function renderPermission() {
@@ -262,7 +288,7 @@ function renderTranscript() {
         details.className = "thinking-block";
         if (b._open) details.open = true;
         const summary = document.createElement("summary");
-        summary.textContent = m._done ? "Thought" : "Thinking...";
+        summary.innerHTML = `<svg class="thinking-chevron" viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg><span>${m._done ? "Thought" : "Thinking..."}</span>`;
         const body = document.createElement("div");
         body.className = "thinking-body";
         body.textContent = b.text || "";
