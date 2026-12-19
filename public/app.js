@@ -248,7 +248,7 @@ function scheduleRender() {
 }
 
 function renderTranscript() {
-  els.emptyState.classList.toggle("hidden", state.messages.length > 0);
+  els.emptyState.classList.toggle("hidden", state.messages.length > 0 || state.compacting);
   const lastAsstId = [...state.messages].reverse().find((m) => m.role === "assistant")?.id;
   const frag = document.createDocumentFragment();
 
@@ -391,6 +391,15 @@ function renderTranscript() {
     frag.appendChild(article);
   }
 
+  if (state.compacting) {
+    const status = document.createElement("div");
+    status.className = "working-indicator";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    status.innerHTML = '<span class="working-dot"></span><span>Compacting context...</span>';
+    frag.appendChild(status);
+  }
+
   // Keep empty-state element, replace message nodes cleanly.
   els.transcriptInner.innerHTML = "";
   els.transcriptInner.appendChild(els.emptyState);
@@ -418,7 +427,8 @@ function ensureBlock(msg, index, kind) {
 function applyDownFrame(frame) {
   if (!frame || typeof frame !== "object") return;
   switch (frame.type) {
-    case "state":
+    case "state": {
+      const wasCompacting = state.compacting;
       state.modelLabel = frame.modelLabel || "";
       state.modelKey = frame.modelKey || null;
       state.subagentKey = frame.subagentKey || null;
@@ -427,8 +437,10 @@ function applyDownFrame(frame) {
       state.busy = Boolean(frame.busy);
       state.compacting = Boolean(frame.compacting);
       setStatusUI();
+      if (wasCompacting !== state.compacting) scheduleRender();
       if (state.sheet) renderSheet();
       break;
+    }
     case "cleared":
       state.messages = [];
       state.permission = null;
