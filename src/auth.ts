@@ -85,3 +85,30 @@ export function parseCookie(header: string | null, name: string): string | null 
   }
   return null;
 }
+
+/** Validates and imports a raw 32-byte base64url Ed25519 public key. */
+export async function importEd25519PublicKey(pubkeyB64: string): Promise<CryptoKey | null> {
+  try {
+    const raw = fromBase64Url(pubkeyB64.trim());
+    if (raw.byteLength !== 32) return null;
+    return await crypto.subtle.importKey("raw", raw, "Ed25519", false, ["verify"]);
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyEd25519(
+  pubkeyB64: string,
+  message: string,
+  signatureB64: string,
+): Promise<boolean> {
+  try {
+    const key = await importEd25519PublicKey(pubkeyB64);
+    if (!key) return false;
+    const sig = fromBase64Url(signatureB64.trim());
+    if (sig.byteLength !== 64) return false;
+    return await crypto.subtle.verify("Ed25519", key, sig, encoder.encode(message));
+  } catch {
+    return false;
+  }
+}

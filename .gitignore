@@ -2,4 +2,8 @@ node_modules
 .wrangler
 .cloudflare
 .dev.vars
+.dev.vars.*
+.env
+.env.*
+*.local
 dist

@@ -707,11 +707,14 @@ async function boot() {
 // UI event wiring
 els.authForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  const token = els.tokenInput.value.trim();
-  if (!token) return;
+  const raw = els.tokenInput.value.trim();
+  if (!raw) return;
+  const hashIdx = raw.indexOf("#");
+  const code = (hashIdx >= 0 ? raw.slice(hashIdx + 1) : raw).trim();
+  if (!code) return;
   els.authError.classList.add("hidden");
   try {
-    await pairWith({ token });
+    await pairWith({ code });
     els.tokenInput.value = "";
   } catch (err) {
     els.authError.textContent = err.message;

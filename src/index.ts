@@ -5,7 +5,8 @@ export { RelayRoom };
 export interface Env {
   RELAY_ROOM: DurableObjectNamespace;
   ASSETS: Fetcher;
-  TORNOS_TOKEN: string;
+  HOST_PUBKEY?: string;
+  TORNOS_REBOOTSTRAP?: string;
 }
 
 export default {

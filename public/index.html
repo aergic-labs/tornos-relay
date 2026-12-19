@@ -35,17 +35,18 @@
           <img src="/icon.svg" alt="" width="48" height="48" />
           <h1>Tornos Remote</h1>
           <p id="auth-desc" class="muted">
-            Scan the QR code in VS Code (<strong>tornos: Tools &rarr; Remote</strong>) or enter your relay token below.
+            Scan the QR code in VS Code (<strong>tornos: Tools &rarr; Remote Control</strong>) or paste a 2-minute pairing link or code below.
           </p>
           <form id="auth-form" class="auth-form">
             <input
               id="token-input"
-              type="password"
-              autocomplete="current-password"
-              placeholder="Paste relay token..."
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Paste pairing link or code..."
               required
             />
-            <button id="auth-submit" type="submit" class="btn-primary">Sign in</button>
+            <button id="auth-submit" type="submit" class="btn-primary">Pair device</button>
           </form>
           <div id="auth-error" class="auth-error hidden"></div>
         </div>

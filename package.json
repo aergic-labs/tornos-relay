@@ -11,16 +11,9 @@
   "scripts": {
     "build": "esbuild src/index.ts --bundle --format=esm --platform=neutral --target=es2022 --external:cloudflare:* --outfile=dist/relay.mjs",
     "dev": "npm run build && wrangler dev",
-    "start": "npm run build && workerd serve --experimental . --env-file .dev.vars",
+    "start": "npm run build && workerd serve --experimental .",
     "deploy": "npm run build && wrangler deploy",
     "typecheck": "tsc --noEmit"
-  },
-  "cloudflare": {
-    "bindings": {
-      "TORNOS_TOKEN": {
-        "description": "Paste the random token generated in Tornos (**tornos: Tools -> Remote Control**)."
-      }
-    }
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250401.0",

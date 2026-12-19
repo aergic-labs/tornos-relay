@@ -1,11 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   constantTimeEqual,
+  importEd25519PublicKey,
   parseCookie,
   randomHex,
   randomToken,
   sha256Hex,
   signSessionCookie,
+  verifyEd25519,
   verifySessionCookie,
 } from "./auth.js";
 import type { Env } from "./index.js";
@@ -13,12 +15,13 @@ import type { Env } from "./index.js";
 const SESSION_COOKIE = "tornos_session";
 const SESSION_MAX_AGE_S = 604800;
 const PAIR_CODE_TTL_MS = 120_000;
+const BOOTSTRAP_CODE_TTL_MS = 5 * 60_000;
 const MAX_PAIR_FAILS = 5;
 const PAIR_LOCK_MS = 5 * 60_000;
 const PROTOCOL_VERSION = 1;
 
 type HostAttachment = { role: "host"; authed: true; workspaceId: string; workspaceName: string };
-type PendingAttachment = { role: "host-pending"; authed: false };
+type PendingAttachment = { role: "host-pending"; authed: false; nonce: string };
 type ClientAttachment = { role: "client"; authed: true };
 type ClosedAttachment = { role: "closed"; authed: false };
 type Attachment = HostAttachment | PendingAttachment | ClientAttachment | ClosedAttachment;
@@ -58,6 +61,8 @@ export class RelayRoom extends DurableObject<Env> {
         return this.handleClientSocket(request);
       case "/api/pair":
         return this.handlePair(request);
+      case "/api/bootstrap":
+        return this.handleBootstrap(request);
       case "/api/status":
         return this.handleStatus(request);
       case "/api/logout":
@@ -109,13 +114,69 @@ export class RelayRoom extends DurableObject<Env> {
 
   // --- storage helpers ---
 
-  // Session HMAC key; lazily created, rotated on revokePhones.
+  private kvGet(k: string): string | null {
+    const rows = this.ctx.storage.sql.exec("SELECT v FROM kv WHERE k = ?", k).toArray();
+    const val = rows[0]?.v;
+    return typeof val === "string" && val.length > 0 ? val : null;
+  }
+
+  private kvSet(k: string, v: string): void {
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", k, v);
+  }
+
+  private kvDelete(k: string): void {
+    this.ctx.storage.sql.exec("DELETE FROM kv WHERE k = ?", k);
+  }
+
+  /**
+   * Resolves the authorized host Ed25519 public key.
+   * When Cloudflare deploys a new `vars.HOST_PUBKEY`, it updates stored state;
+   * in-band `rotateHostKey` updates `host_pubkey` without changing `env_pubkey_seen`.
+   */
+  private authorizedHostPubkey(): string | null {
+    const envPub = typeof this.env.HOST_PUBKEY === "string" ? this.env.HOST_PUBKEY.trim() : "";
+    if (envPub) {
+      const seen = this.kvGet("env_pubkey_seen");
+      if (seen !== envPub) {
+        this.kvSet("host_pubkey", envPub);
+        this.kvSet("env_pubkey_seen", envPub);
+      }
+    }
+    return this.kvGet("host_pubkey");
+  }
+
+  /** Ensures a 5-minute single-use bootstrap code exists and prints it to server stdout. */
+  private async ensureBootstrapCode(): Promise<void> {
+    const now = Date.now();
+    const existingExp = Number(this.kvGet("bootstrap_expires") || "0");
+    if (this.kvGet("bootstrap_hash") && existingExp > now) return;
+    const code = randomToken(24);
+    const hash = await sha256Hex(code);
+    this.kvSet("bootstrap_hash", hash);
+    this.kvSet("bootstrap_expires", String(now + BOOTSTRAP_CODE_TTL_MS));
+    console.log(
+      `[tornos-relay] First-time host setup (expires in 5m). Paste this bootstrap code into Tornos -> Tools -> Remote Control -> Self-hosted:\n[tornos-relay] Bootstrap code: ${code}`,
+    );
+  }
+
+  private revokeAllClients(): void {
+    this.kvSet("cookie_key", randomHex(32));
+    for (const client of this.clientSockets()) {
+      try {
+        client.serializeAttachment({ role: "closed", authed: false } satisfies ClosedAttachment);
+        client.close(4002, "Revoked");
+      } catch {
+        // already gone
+      }
+    }
+  }
+
+  // Session HMAC key; lazily created, rotated on revokePhones / rotateHostKey.
   private cookieKey(): string {
-    const rows = this.ctx.storage.sql.exec("SELECT v FROM kv WHERE k = ?", "cookie_key").toArray();
-    const existing = rows[0]?.v;
-    if (typeof existing === "string" && existing.length > 0) return existing;
+    const existing = this.kvGet("cookie_key");
+    if (existing) return existing;
     const key = randomHex(32);
-    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", "cookie_key", key);
+    this.kvSet("cookie_key", key);
     return key;
   }
 
@@ -131,9 +192,11 @@ export class RelayRoom extends DurableObject<Env> {
       return new Response("Expected WebSocket", { status: 426 });
     }
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-    // Tags are immutable after accept, so role lives in the attachment.
+    const nonce = randomToken(24);
+    // Tags are immutable after accept, so role and challenge nonce live in the attachment.
     this.ctx.acceptWebSocket(server, ["host-pending"]);
-    server.serializeAttachment({ role: "host-pending", authed: false } satisfies PendingAttachment);
+    server.serializeAttachment({ role: "host-pending", authed: false, nonce } satisfies PendingAttachment);
+    server.send(JSON.stringify({ type: "challenge", nonce }));
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -178,16 +241,8 @@ export class RelayRoom extends DurableObject<Env> {
       payload = null;
     }
     const code = typeof payload?.code === "string" ? payload.code.trim() : "";
-    const token = typeof payload?.token === "string" ? payload.token.trim() : "";
-
-    let ok = false;
-    if (code) {
-      ok = await this.consumePairCode(code);
-    } else if (token) {
-      const expected = typeof this.env.TORNOS_TOKEN === "string" ? this.env.TORNOS_TOKEN.trim() : "";
-      ok = expected.length > 0 && (await constantTimeEqual(token.trim(), expected));
-    }
-    if (!ok) return this.recordPairFailure(limitKey, "Invalid code or token");
+    const ok = code.length > 0 && (await this.consumePairCode(code));
+    if (!ok) return this.recordPairFailure(limitKey, "Invalid or expired pairing code");
 
     this.ctx.storage.sql.exec("DELETE FROM rate_limits WHERE key = ?", limitKey);
     const expiresAt = Date.now() + SESSION_MAX_AGE_S * 1000;
@@ -195,6 +250,58 @@ export class RelayRoom extends DurableObject<Env> {
     return json({ ok: true }, 200, {
       "Set-Cookie": `${SESSION_COOKIE}=${cookieValue}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${SESSION_MAX_AGE_S}`,
     });
+  }
+
+  private async handleBootstrap(request: Request): Promise<Response> {
+    const allowRebootstrap = this.env.TORNOS_REBOOTSTRAP === "1";
+    const alreadyPaired = Boolean(this.authorizedHostPubkey()) && !allowRebootstrap;
+
+    if (request.method === "GET") {
+      if (alreadyPaired) return json({ needsBootstrap: false });
+      await this.ensureBootstrapCode();
+      return json({ needsBootstrap: true });
+    }
+    if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    if (alreadyPaired) {
+      return json({ ok: false, error: "Relay is already paired to a host." }, 409);
+    }
+
+    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+    const limitKey = `bootstrap:${ip}`;
+    const now = Date.now();
+    const limitRow = this.ctx.storage.sql.exec("SELECT fails, locked_until FROM rate_limits WHERE key = ?", limitKey).toArray()[0];
+    const lockedUntil = typeof limitRow?.locked_until === "number" ? limitRow.locked_until : 0;
+    if (lockedUntil > now) {
+      return json({ ok: false, error: "Too many attempts" }, 429, {
+        "Retry-After": String(Math.ceil((lockedUntil - now) / 1000)),
+      });
+    }
+
+    const payload = parseJson(await request.text().catch(() => ""));
+    const code = typeof payload?.code === "string" ? payload.code.trim() : "";
+    const pubkey = typeof payload?.pubkey === "string" ? payload.pubkey.trim() : "";
+    if (!code || !pubkey || !(await importEd25519PublicKey(pubkey))) {
+      return this.recordPairFailure(limitKey, "Invalid bootstrap code or host key");
+    }
+
+    const expectedHash = this.kvGet("bootstrap_hash");
+    const expiresAt = Number(this.kvGet("bootstrap_expires") || "0");
+    if (!expectedHash || expiresAt <= now) {
+      this.kvDelete("bootstrap_hash");
+      this.kvDelete("bootstrap_expires");
+      return this.recordPairFailure(limitKey, "Bootstrap code expired. Check server logs for a fresh code.");
+    }
+    const providedHash = await sha256Hex(code);
+    if (!(await constantTimeEqual(providedHash, expectedHash))) {
+      return this.recordPairFailure(limitKey, "Invalid bootstrap code");
+    }
+
+    // Single-use: consume bootstrap code and bind the host public key.
+    this.kvDelete("bootstrap_hash");
+    this.kvDelete("bootstrap_expires");
+    this.kvSet("host_pubkey", pubkey);
+    this.ctx.storage.sql.exec("DELETE FROM rate_limits WHERE key = ?", limitKey);
+    return json({ ok: true });
   }
 
   private async consumePairCode(code: string): Promise<boolean> {
@@ -224,13 +331,18 @@ export class RelayRoom extends DurableObject<Env> {
   }
 
   private async handleStatus(request: Request): Promise<Response> {
+    const needsBootstrap = !this.authorizedHostPubkey();
+    if (needsBootstrap) await this.ensureBootstrapCode();
     const cookie = parseCookie(request.headers.get("Cookie"), SESSION_COOKIE);
     const authenticated = await this.isAuthedCookie(cookie);
     const host = this.hostSockets()[0];
-    if (!authenticated) return json({ authenticated: false, hostOnline: Boolean(host) });
+    if (!authenticated) {
+      return json({ authenticated: false, hostOnline: Boolean(host), needsBootstrap });
+    }
     return json({
       authenticated: true,
       hostOnline: Boolean(host),
+      needsBootstrap,
       ...(host ? { workspaceName: host.info.workspaceName } : {}),
     });
   }
@@ -252,7 +364,7 @@ export class RelayRoom extends DurableObject<Env> {
       return;
     }
     if (attachment.role === "host-pending") {
-      await this.handleHostAuth(ws, text);
+      await this.handleHostAuth(ws, attachment.nonce, text);
       return;
     }
     if (attachment.role === "host") {
@@ -262,24 +374,33 @@ export class RelayRoom extends DurableObject<Env> {
     if (attachment.role === "client") this.handleClientMessage(ws, text);
   }
 
-  private async handleHostAuth(ws: WebSocket, text: string): Promise<void> {
+  private async handleHostAuth(ws: WebSocket, nonce: string, text: string): Promise<void> {
     const msg = parseJson(text);
     if (!msg || msg.type !== "auth" || msg.role !== "host") {
-      ws.send(JSON.stringify({ type: "authError", error: "Invalid token" }));
-      ws.close(1008, "Invalid token");
+      ws.send(JSON.stringify({ type: "authError", error: "Invalid auth frame" }));
+      ws.close(1008, "Invalid auth frame");
       return;
     }
-    const token = typeof msg.token === "string" ? msg.token.trim() : "";
-    const expected = typeof this.env.TORNOS_TOKEN === "string" ? this.env.TORNOS_TOKEN.trim() : "";
-    const tokenOk =
-      expected.length > 0 && (await constantTimeEqual(token, expected));
-    if (!tokenOk) {
-      ws.send(JSON.stringify({ type: "authError", error: "Invalid token" }));
-      ws.close(1008, "Invalid token");
-      return;
-    }
+    const pubkey = typeof msg.pubkey === "string" ? msg.pubkey.trim() : "";
+    const signature = typeof msg.signature === "string" ? msg.signature.trim() : "";
     const workspaceId = typeof msg.workspaceId === "string" ? msg.workspaceId : "";
     const workspaceName = typeof msg.workspaceName === "string" ? msg.workspaceName : "Workspace";
+    const expected = this.authorizedHostPubkey();
+    if (!expected) {
+      ws.send(JSON.stringify({ type: "authError", error: "Relay is not paired to a host yet" }));
+      ws.close(1008, "Relay not bootstrapped");
+      return;
+    }
+    const keyMatches = pubkey.length > 0 && (await constantTimeEqual(pubkey, expected));
+    const sigOk =
+      keyMatches &&
+      signature.length > 0 &&
+      (await verifyEd25519(expected, `tornos-host-auth:v1:${nonce}:${workspaceId}`, signature));
+    if (!sigOk) {
+      ws.send(JSON.stringify({ type: "authError", error: "Invalid host key" }));
+      ws.close(1008, "Invalid host key");
+      return;
+    }
     const takeover = msg.takeover === true;
     const existing = this.hostSockets().filter((h) => h.ws !== ws);
     const conflict = existing.find((h) => h.info.workspaceId !== workspaceId && !takeover);
@@ -322,16 +443,20 @@ export class RelayRoom extends DurableObject<Env> {
       return;
     }
     if (msg.type === "revokePhones") {
-      this.ctx.storage.sql.exec("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", "cookie_key", randomHex(32));
-      for (const client of this.clientSockets()) {
-        try {
-          client.serializeAttachment({ role: "closed", authed: false } satisfies ClosedAttachment);
-          client.close(4002, "Revoked");
-        } catch {
-          // already gone
-        }
-      }
+      this.revokeAllClients();
       ws.send(JSON.stringify({ type: "revoked", reqId: msg.reqId }));
+      ws.send(JSON.stringify({ type: "clientsCount", count: 0 }));
+      return;
+    }
+    if (msg.type === "rotateHostKey") {
+      const nextPub = typeof msg.newPubkey === "string" ? msg.newPubkey.trim() : "";
+      if (!nextPub || !(await importEd25519PublicKey(nextPub))) {
+        ws.send(JSON.stringify({ type: "hostKeyRotateError", reqId: msg.reqId, error: "Invalid public key" }));
+        return;
+      }
+      this.kvSet("host_pubkey", nextPub);
+      this.revokeAllClients();
+      ws.send(JSON.stringify({ type: "hostKeyRotated", reqId: msg.reqId }));
       ws.send(JSON.stringify({ type: "clientsCount", count: 0 }));
       return;
     }

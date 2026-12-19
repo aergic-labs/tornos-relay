@@ -3,9 +3,6 @@
   "main": "dist/relay.mjs",
   "no_bundle": true,
   "compatibility_date": "2026-01-01",
-  "secrets": {
-    "required": ["TORNOS_TOKEN"]
-  },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -19,6 +16,9 @@
         "class_name": "RelayRoom"
       }
     ]
+  },
+  "vars": {
+    "HOST_PUBKEY": ""
   },
   "migrations": [
     {

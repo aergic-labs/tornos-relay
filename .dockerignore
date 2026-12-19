@@ -4,4 +4,7 @@ node_modules
 .cloudflare
 dist/*.map
 .dev.vars
+.dev.vars.*
 .env
+.env.*
+*.local
