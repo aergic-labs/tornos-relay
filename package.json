@@ -1,5 +1,6 @@
 {
   "name": "tornos-relay",
+  "version": "0.1.0",
   "description": "Self-deployed Cloudflare Workers + Durable Object WebSocket relay for Tornos Remote.",
   "license": "Apache-2.0",
   "private": true,
