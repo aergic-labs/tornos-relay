@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Releases come from `CHANGELOG.md`: the release job bumps the version, stamps the section with the version and date, and uses it as the GitHub release notes.
+- `main` blocks force-pushes and deletions. Direct pushes fail the `main-guard` check.
+- GitHub Actions bumped to current majors: checkout v7, setup-node v7.
+
 ## [0.2.0] - 2026-12-20
 
 ### Changed
