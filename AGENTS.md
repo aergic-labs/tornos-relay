@@ -20,4 +20,6 @@ Trunk-based, PRs required. Branch from `main` for anything behavior-affecting.
   as the GitHub Release notes. A `feat`/`fix` with no Unreleased entry fails the job.
 - Never hand-edit the version in `package.json`/`package-lock.json`, or add a version
   heading — the release job owns both.
+- `main` blocks force-pushes and deletions. Direct pushes aren't blocked — the
+  `main-guard` check fails them, so land changes via PR.
 - A local GitHub admin token env var is available for API reads; never use in CI.
