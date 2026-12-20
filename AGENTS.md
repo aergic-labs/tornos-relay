@@ -7,8 +7,8 @@ Tornos Relay — Cloudflare Worker + Durable Object relay for Tornos Remote.
 Trunk-based, PRs required. Branch from `main` for anything behavior-affecting.
 
 - Push a feature branch: `ci` runs typecheck + build on Ubuntu, Node 22.20 and 24.
-- Open a PR to `main`: `pr` adds a workerd smoke test. Squash-merge titles must be
-  conventional commits.
+- Open a PR to `main`: `pr` adds a workerd smoke test and a macOS check. Squash-merge
+  titles must be conventional commits.
 - Changelog is hand-written. Add your line under `## [Unreleased]` in `CHANGELOG.md`
   (`### Added` / `### Changed` / `### Fixed`). One section only — it accumulates
   between releases.
