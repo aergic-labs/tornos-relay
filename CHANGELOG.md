@@ -7,6 +7,7 @@
 - Releases come from `CHANGELOG.md`: the release job bumps the version, stamps the section with the version and date, and uses it as the GitHub release notes.
 - `main` blocks force-pushes and deletions. Direct pushes fail the `main-guard` check.
 - GitHub Actions bumped to current majors: checkout v7, setup-node v7.
+- The PR workflow no longer repeats the `check` matrix that `ci` already runs on branch pushes; `smoke` and `macos` run without waiting on it.
 
 ## [0.2.0] - 2026-12-20
 
