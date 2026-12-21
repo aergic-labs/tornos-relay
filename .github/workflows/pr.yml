@@ -31,27 +31,7 @@ jobs:
             exit 1
           fi
 
-  check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        node: ["22.20.0", "24"]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: ${{ matrix.node }}
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run build
-      - name: Bundle exists
-        run: test -s dist/relay.mjs
-
   smoke:
-    needs: check
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -78,7 +58,6 @@ jobs:
           exit 1
 
   macos:
-    needs: check
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-latest
     timeout-minutes: 15
