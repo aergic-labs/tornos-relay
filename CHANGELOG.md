@@ -8,6 +8,7 @@
 - `main` blocks force-pushes and deletions. Direct pushes fail the `main-guard` check.
 - GitHub Actions bumped to current majors: checkout v7, setup-node v7.
 - The PR workflow no longer repeats the `check` matrix that `ci` already runs on branch pushes; `smoke` and `macos` run without waiting on it.
+- CI runs `npm audit --audit-level=high` and fails the run on a high or critical advisory.
 
 ## [0.2.0] - 2026-12-20
 
