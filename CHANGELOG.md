@@ -10,6 +10,12 @@
 - The PR workflow no longer repeats the `check` matrix that `ci` already runs on branch pushes; `smoke` and `macos` run without waiting on it.
 - CI runs `npm audit --audit-level=high` and fails the run on a high or critical advisory.
 
+### Fixed
+
+- Added CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer` on relay UI assets, plus `Origin` checks on `/ws/client` and POST `/api/pair`, `/api/bootstrap`, and `/api/logout`.
+- Added global pair/bootstrap rate-limit buckets alongside per-IP buckets so spoofed `X-Forwarded-For` headers can't bypass lockouts, and capped request bodies (16 KB), WebSocket frames (2 MB), and pending unauthenticated host sockets (8).
+- Relay UI reuses finished message DOM nodes instead of wiping and re-parsing the whole transcript on every delta, reconnects immediately on mobile wake/online, ignores stale socket close events, preserves composer text when slash commands are blocked, and hardens HTML escaping and markdown placeholders.
+
 ## [0.2.0] - 2026-12-20
 
 ### Changed

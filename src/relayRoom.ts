@@ -17,7 +17,11 @@ const SESSION_MAX_AGE_S = 604800;
 const PAIR_CODE_TTL_MS = 120_000;
 const BOOTSTRAP_CODE_TTL_MS = 5 * 60_000;
 const MAX_PAIR_FAILS = 5;
+const MAX_GLOBAL_PAIR_FAILS = 20;
 const PAIR_LOCK_MS = 5 * 60_000;
+const MAX_BODY_BYTES = 16_384;
+const MAX_WS_BYTES = 2 * 1024 * 1024;
+const MAX_PENDING_HOSTS = 8;
 const PROTOCOL_VERSION = 1;
 
 type HostAttachment = { role: "host"; authed: true; workspaceId: string; workspaceName: string };
@@ -41,6 +45,23 @@ function parseJson(text: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+function badOrigin(request: Request): Response | null {
+  const origin = request.headers.get("Origin");
+  if (!origin) return null;
+  if (origin !== new URL(request.url).origin) {
+    return new Response("Forbidden origin", { status: 403 });
+  }
+  return null;
+}
+
+async function readBoundedText(request: Request, maxBytes = MAX_BODY_BYTES): Promise<string | null> {
+  const len = Number(request.headers.get("Content-Length") ?? "0");
+  if (Number.isFinite(len) && len > maxBytes) return null;
+  const text = await request.text().catch(() => "");
+  if (new TextEncoder().encode(text).byteLength > maxBytes) return null;
+  return text;
 }
 
 export class RelayRoom extends DurableObject<Env> {
@@ -191,6 +212,16 @@ export class RelayRoom extends DurableObject<Env> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected WebSocket", { status: 426 });
     }
+    // Cap unauthenticated pending host sockets so they cannot accumulate unboundedly.
+    const pending = this.ctx.getWebSockets().filter((ws) => this.attachment(ws)?.role === "host-pending");
+    for (let i = 0; i <= pending.length - MAX_PENDING_HOSTS; i++) {
+      try {
+        pending[i].serializeAttachment({ role: "closed", authed: false } satisfies ClosedAttachment);
+        pending[i].close(1008, "Too many pending connections");
+      } catch {
+        // already gone
+      }
+    }
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     const nonce = randomToken(24);
     // Tags are immutable after accept, so role and challenge nonce live in the attachment.
@@ -204,6 +235,8 @@ export class RelayRoom extends DurableObject<Env> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected WebSocket", { status: 426 });
     }
+    const originErr = badOrigin(request);
+    if (originErr) return originErr;
     const cookie = parseCookie(request.headers.get("Cookie"), SESSION_COOKIE);
     if (!(await this.isAuthedCookie(cookie))) return new Response("Unauthorized", { status: 401 });
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
@@ -221,28 +254,56 @@ export class RelayRoom extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  private async handlePair(request: Request): Promise<Response> {
-    if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
-    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
-    const limitKey = `pair:${ip}`;
+  private rateLimitResponse(keys: string[]): Response | null {
     const now = Date.now();
-    const limitRow = this.ctx.storage.sql.exec("SELECT fails, locked_until FROM rate_limits WHERE key = ?", limitKey).toArray()[0];
-    const lockedUntil = typeof limitRow?.locked_until === "number" ? limitRow.locked_until : 0;
-    if (lockedUntil > now) {
+    let maxLocked = 0;
+    for (const key of keys) {
+      const row = this.ctx.storage.sql
+        .exec("SELECT locked_until FROM rate_limits WHERE key = ?", key)
+        .toArray()[0];
+      const lockedUntil = typeof row?.locked_until === "number" ? row.locked_until : 0;
+      if (lockedUntil > maxLocked) maxLocked = lockedUntil;
+    }
+    if (maxLocked > now) {
       return json({ ok: false, error: "Too many attempts" }, 429, {
-        "Retry-After": String(Math.ceil((lockedUntil - now) / 1000)),
+        "Retry-After": String(Math.ceil((maxLocked - now) / 1000)),
       });
     }
+    return null;
+  }
 
-    let payload: Record<string, unknown> | null = null;
-    try {
-      payload = parseJson(await request.text());
-    } catch {
-      payload = null;
-    }
+  private bumpLimit(key: string, maxFails: number): boolean {
+    const row = this.ctx.storage.sql.exec("SELECT fails FROM rate_limits WHERE key = ?", key).toArray()[0];
+    const prev = typeof row?.fails === "number" ? row.fails : 0;
+    const fails = prev + 1;
+    const lock = fails >= maxFails;
+    const lockedUntil = lock ? Date.now() + PAIR_LOCK_MS : 0;
+    const storedFails = lock ? 0 : fails;
+    this.ctx.storage.sql.exec(
+      "INSERT INTO rate_limits (key, fails, locked_until) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET fails = excluded.fails, locked_until = excluded.locked_until",
+      key,
+      storedFails,
+      lockedUntil,
+    );
+    return lock;
+  }
+
+  private async handlePair(request: Request): Promise<Response> {
+    if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    const originErr = badOrigin(request);
+    if (originErr) return originErr;
+    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+    const limitKey = `pair:${ip}`;
+    const globalKey = "pair:*";
+    const limited = this.rateLimitResponse([limitKey, globalKey]);
+    if (limited) return limited;
+
+    const raw = await readBoundedText(request);
+    if (raw === null) return json({ ok: false, error: "Request too large" }, 413);
+    const payload = parseJson(raw);
     const code = typeof payload?.code === "string" ? payload.code.trim() : "";
     const ok = code.length > 0 && (await this.consumePairCode(code));
-    if (!ok) return this.recordPairFailure(limitKey, "Invalid or expired pairing code");
+    if (!ok) return this.recordPairFailure(limitKey, globalKey, "Invalid or expired pairing code");
 
     this.ctx.storage.sql.exec("DELETE FROM rate_limits WHERE key = ?", limitKey);
     const expiresAt = Date.now() + SESSION_MAX_AGE_S * 1000;
@@ -262,38 +323,38 @@ export class RelayRoom extends DurableObject<Env> {
       return json({ needsBootstrap: true });
     }
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    const originErr = badOrigin(request);
+    if (originErr) return originErr;
     if (alreadyPaired) {
       return json({ ok: false, error: "Relay is already paired to a host." }, 409);
     }
 
     const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
     const limitKey = `bootstrap:${ip}`;
-    const now = Date.now();
-    const limitRow = this.ctx.storage.sql.exec("SELECT fails, locked_until FROM rate_limits WHERE key = ?", limitKey).toArray()[0];
-    const lockedUntil = typeof limitRow?.locked_until === "number" ? limitRow.locked_until : 0;
-    if (lockedUntil > now) {
-      return json({ ok: false, error: "Too many attempts" }, 429, {
-        "Retry-After": String(Math.ceil((lockedUntil - now) / 1000)),
-      });
-    }
+    const globalKey = "bootstrap:*";
+    const limited = this.rateLimitResponse([limitKey, globalKey]);
+    if (limited) return limited;
 
-    const payload = parseJson(await request.text().catch(() => ""));
+    const raw = await readBoundedText(request);
+    if (raw === null) return json({ ok: false, error: "Request too large" }, 413);
+    const payload = parseJson(raw);
     const code = typeof payload?.code === "string" ? payload.code.trim() : "";
     const pubkey = typeof payload?.pubkey === "string" ? payload.pubkey.trim() : "";
     if (!code || !pubkey || !(await parseHybridPublicKey(pubkey))) {
-      return this.recordPairFailure(limitKey, "Invalid bootstrap code or host key");
+      return this.recordPairFailure(limitKey, globalKey, "Invalid bootstrap code or host key");
     }
 
+    const now = Date.now();
     const expectedHash = this.kvGet("bootstrap_hash");
     const expiresAt = Number(this.kvGet("bootstrap_expires") || "0");
     if (!expectedHash || expiresAt <= now) {
       this.kvDelete("bootstrap_hash");
       this.kvDelete("bootstrap_expires");
-      return this.recordPairFailure(limitKey, "Bootstrap code expired. Check server logs for a fresh code.");
+      return this.recordPairFailure(limitKey, globalKey, "Bootstrap code expired. Check server logs for a fresh code.");
     }
     const providedHash = await sha256Hex(code);
     if (!(await constantTimeEqual(providedHash, expectedHash))) {
-      return this.recordPairFailure(limitKey, "Invalid bootstrap code");
+      return this.recordPairFailure(limitKey, globalKey, "Invalid bootstrap code");
     }
 
     // Single-use: consume bootstrap code and bind the host public key.
@@ -314,20 +375,10 @@ export class RelayRoom extends DurableObject<Env> {
     return expiresAt > now;
   }
 
-  private recordPairFailure(limitKey: string, error: string): Response {
-    const row = this.ctx.storage.sql.exec("SELECT fails FROM rate_limits WHERE key = ?", limitKey).toArray()[0];
-    const prev = typeof row?.fails === "number" ? row.fails : 0;
-    const fails = prev + 1;
-    const lock = fails >= MAX_PAIR_FAILS;
-    const lockedUntil = lock ? Date.now() + PAIR_LOCK_MS : 0;
-    const storedFails = lock ? 0 : fails;
-    this.ctx.storage.sql.exec(
-      "INSERT INTO rate_limits (key, fails, locked_until) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET fails = excluded.fails, locked_until = excluded.locked_until",
-      limitKey,
-      storedFails,
-      lockedUntil,
-    );
-    return json({ ok: false, error }, lock ? 429 : 401);
+  private recordPairFailure(limitKey: string, globalKey: string, error: string): Response {
+    const ipLocked = this.bumpLimit(limitKey, MAX_PAIR_FAILS);
+    const globalLocked = this.bumpLimit(globalKey, MAX_GLOBAL_PAIR_FAILS);
+    return json({ ok: false, error }, ipLocked || globalLocked ? 429 : 401);
   }
 
   private async handleStatus(request: Request): Promise<Response> {
@@ -349,6 +400,8 @@ export class RelayRoom extends DurableObject<Env> {
 
   private handleLogout(request: Request): Response {
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    const originErr = badOrigin(request);
+    if (originErr) return originErr;
     return json({ ok: true }, 200, {
       "Set-Cookie": `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0`,
     });
@@ -357,6 +410,11 @@ export class RelayRoom extends DurableObject<Env> {
   // --- WebSocket handlers (hibernation API) ---
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const byteLen = typeof message === "string" ? message.length : message.byteLength;
+    if (byteLen > MAX_WS_BYTES) {
+      ws.close(1009, "Message too large");
+      return;
+    }
     const text = typeof message === "string" ? message : new TextDecoder().decode(message);
     const attachment = this.attachment(ws);
     if (!attachment) {

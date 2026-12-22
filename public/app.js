@@ -68,10 +68,12 @@ const esc = (s) =>
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 
 function renderMarkdown(src) {
-  const text = String(src || "");
+  // Strip NUL so literal text cannot collide with placeholder sentinels.
+  const text = String(src || "").replace(/\u0000/g, "");
   const codeBlocks = [];
   const withPlaceholders = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) => {
     const idx = codeBlocks.length;
@@ -175,13 +177,16 @@ function renderEdits() {
   }
   els.editsBadge.classList.remove("hidden");
   const files = Array.isArray(e.files) ? e.files : [];
+  const totalCount = Number(e.count) || 0;
+  const totalAdded = Number(e.added) || 0;
+  const totalRemoved = Number(e.removed) || 0;
   const rows = state.editsOpen
     ? `<div class="edits-list">${files
         .map(
           (f) => `<div class="edits-row">
             <span class="edits-path" title="${esc(f.path)}">${esc(f.path)}</span>
-            <span class="edits-added">+${f.added}</span>
-            <span class="edits-removed">−${f.removed}</span>
+            <span class="edits-added">+${Number(f.added) || 0}</span>
+            <span class="edits-removed">−${Number(f.removed) || 0}</span>
           </div>`,
         )
         .join("")}</div>`
@@ -193,9 +198,9 @@ function renderEdits() {
       <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
     <span>Edits</span>
-    <span class="edits-count">· ${e.count} ${e.count === 1 ? "file" : "files"}</span>
-    <span class="edits-added">+${e.added}</span>
-    <span class="edits-removed">−${e.removed}</span>
+    <span class="edits-count">· ${totalCount} ${totalCount === 1 ? "file" : "files"}</span>
+    <span class="edits-added">+${totalAdded}</span>
+    <span class="edits-removed">−${totalRemoved}</span>
   </button>${rows}`;
   els.editsBadge.onclick = (ev) => {
     if (ev.target.closest(".edits-row")) return;
@@ -247,167 +252,208 @@ function scheduleRender() {
   });
 }
 
+const renderedNodes = new Map();
+let compactingNode = null;
+
+function buildMessageNode(m, isLastAsst) {
+  if (m.role === "summary") {
+    const div = document.createElement("div");
+    div.className = "compaction-divider";
+    div.textContent = "Context compacted";
+    return div;
+  }
+
+  const article = document.createElement("article");
+  article.className = `msg ${m.role}`;
+
+  if (m.role === "user") {
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    bubble.textContent = m.text || "";
+    article.appendChild(bubble);
+    return article;
+  }
+
+  const speaker = document.createElement("div");
+  speaker.className = "msg-speaker";
+  speaker.textContent = "tornos";
+  article.appendChild(speaker);
+
+  const blocks = m.blocks || [];
+  let renderedAny = false;
+  for (const b of blocks) {
+    if (b.kind === "thinking") {
+      if (!(b.text || "").trim()) continue;
+      renderedAny = true;
+      const details = document.createElement("details");
+      details.className = "thinking-block";
+      if (b._open) details.open = true;
+      details.addEventListener("toggle", () => {
+        b._open = details.open;
+      });
+      const summary = document.createElement("summary");
+      summary.innerHTML = `<svg class="thinking-chevron" viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg><span>${m._done ? "Thought" : "Thinking..."}</span>`;
+      const body = document.createElement("div");
+      body.className = "thinking-body";
+      body.textContent = b.text || "";
+      details.appendChild(summary);
+      details.appendChild(body);
+      article.appendChild(details);
+    } else if (b.kind === "text") {
+      if (!(b.text || "").trim()) continue;
+      renderedAny = true;
+      const div = document.createElement("div");
+      div.className = "msg-text";
+      div.innerHTML = renderMarkdown(b.text);
+      article.appendChild(div);
+    } else if (b.kind === "tool") {
+      renderedAny = true;
+      const isRunning = b.status === "running";
+      const isErr = b.status === "error" || b.isError;
+      const row = document.createElement("div");
+      row.className = `tool-row${isErr ? " error" : isRunning ? " running" : ""}`;
+      const main = document.createElement("div");
+      main.className = "tool-row-main";
+      const prog = b.progress ? ` (${b.progress})` : "";
+      main.innerHTML = `<span class="tool-name">${esc(b.name)}</span>${esc(b.summary || "")}${esc(prog)}`;
+      row.appendChild(main);
+
+      const right = document.createElement("div");
+      right.className = "tool-row-right";
+      if (isRunning) {
+        const spin = document.createElement("span");
+        spin.className = "tool-spinner";
+        spin.setAttribute("aria-label", "Running");
+        right.appendChild(spin);
+        if ((b.name === "subagent" || b.name === "bash") && b.toolCallId) {
+          const stop = document.createElement("button");
+          stop.type = "button";
+          stop.className = "tool-stop-btn";
+          stop.textContent = "Stop";
+          stop.addEventListener("click", () => {
+            sendUp({
+              type: b.name === "subagent" ? "killSubagent" : "killBash",
+              toolCallId: b.toolCallId,
+            });
+          });
+          right.appendChild(stop);
+        }
+      } else {
+        const status = document.createElement("span");
+        status.textContent = isErr ? "failed" : "ok";
+        right.appendChild(status);
+      }
+      row.appendChild(right);
+      article.appendChild(row);
+    } else if (b.kind === "error") {
+      renderedAny = true;
+      const box = document.createElement("div");
+      box.className = "error-box";
+      box.textContent = b.text || "Error";
+      article.appendChild(box);
+    }
+  }
+
+  if (!m._done && !renderedAny) {
+    const working = document.createElement("div");
+    working.className = "working-indicator";
+    working.innerHTML = '<span class="working-dot"></span><span>Working...</span>';
+    article.appendChild(working);
+  }
+
+  if (m._done && m._stopReason !== "aborted" && m._stopReason !== "error") {
+    const hasOutput = blocks.some(
+      (b) => b.kind === "tool" || b.kind === "error" || (b.kind === "text" && (b.text || "").trim()),
+    );
+    if (!hasOutput) {
+      const hasThinking = blocks.some((b) => b.kind === "thinking" && (b.text || "").trim());
+      const notice = document.createElement("div");
+      notice.className = "empty-reply";
+      notice.innerHTML = `<span>${
+        hasThinking ? "Model returned no visible text (thinking only)." : "Model returned an empty response."
+      }</span>`;
+      if (isLastAsst && !state.busy && state.hostOnline) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "empty-reply-btn";
+        btn.textContent = "Continue";
+        btn.addEventListener("click", () => sendPrompt("Please provide your answer."));
+        notice.appendChild(btn);
+      }
+      article.appendChild(notice);
+    }
+  }
+
+  const usageStr = fmtTurnUsage(m.turnUsage);
+  if (usageStr) {
+    const meta = document.createElement("div");
+    meta.className = "msg-meta";
+    meta.textContent = usageStr;
+    article.appendChild(meta);
+  }
+
+  return article;
+}
+
 function renderTranscript() {
   els.emptyState.classList.toggle("hidden", state.messages.length > 0 || state.compacting);
   const lastAsstId = [...state.messages].reverse().find((m) => m.role === "assistant")?.id;
-  const frag = document.createDocumentFragment();
+  const activeIds = new Set();
 
+  // Reuse finished message DOM nodes so streaming deltas don't re-parse history or kill selection.
+  let cursor = els.emptyState.nextSibling;
   for (const m of state.messages) {
-    if (m.role === "summary") {
-      const div = document.createElement("div");
-      div.className = "compaction-divider";
-      div.textContent = "Context compacted";
-      frag.appendChild(div);
-      continue;
-    }
-
-    const article = document.createElement("article");
-    article.className = `msg ${m.role}`;
-
-    if (m.role === "user") {
-      const bubble = document.createElement("div");
-      bubble.className = "bubble";
-      bubble.textContent = m.text || "";
-      article.appendChild(bubble);
-      frag.appendChild(article);
-      continue;
-    }
-
-    const speaker = document.createElement("div");
-    speaker.className = "msg-speaker";
-    speaker.textContent = "tornos";
-    article.appendChild(speaker);
-
-    const blocks = m.blocks || [];
-    let renderedAny = false;
-    for (const b of blocks) {
-      if (b.kind === "thinking") {
-        if (!(b.text || "").trim()) continue;
-        renderedAny = true;
-        const details = document.createElement("details");
-        details.className = "thinking-block";
-        if (b._open) details.open = true;
-        const summary = document.createElement("summary");
-        summary.innerHTML = `<svg class="thinking-chevron" viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg><span>${m._done ? "Thought" : "Thinking..."}</span>`;
-        const body = document.createElement("div");
-        body.className = "thinking-body";
-        body.textContent = b.text || "";
-        details.appendChild(summary);
-        details.appendChild(body);
-        article.appendChild(details);
-      } else if (b.kind === "text") {
-        if (!(b.text || "").trim()) continue;
-        renderedAny = true;
-        const div = document.createElement("div");
-        div.className = "msg-text";
-        div.innerHTML = renderMarkdown(b.text);
-        article.appendChild(div);
-      } else if (b.kind === "tool") {
-        renderedAny = true;
-        const isRunning = b.status === "running";
-        const isErr = b.status === "error" || b.isError;
-        const row = document.createElement("div");
-        row.className = `tool-row${isErr ? " error" : isRunning ? " running" : ""}`;
-        const main = document.createElement("div");
-        main.className = "tool-row-main";
-        const prog = b.progress ? ` (${b.progress})` : "";
-        main.innerHTML = `<span class="tool-name">${esc(b.name)}</span>${esc(b.summary || "")}${esc(prog)}`;
-        row.appendChild(main);
-
-        const right = document.createElement("div");
-        right.className = "tool-row-right";
-        if (isRunning) {
-          const spin = document.createElement("span");
-          spin.className = "tool-spinner";
-          spin.setAttribute("aria-label", "Running");
-          right.appendChild(spin);
-          if ((b.name === "subagent" || b.name === "bash") && b.toolCallId) {
-            const stop = document.createElement("button");
-            stop.type = "button";
-            stop.className = "tool-stop-btn";
-            stop.textContent = "Stop";
-            stop.addEventListener("click", () => {
-              sendUp({
-                type: b.name === "subagent" ? "killSubagent" : "killBash",
-                toolCallId: b.toolCallId,
-              });
-            });
-            right.appendChild(stop);
-          }
-        } else {
-          const status = document.createElement("span");
-          status.textContent = isErr ? "failed" : "ok";
-          right.appendChild(status);
-        }
-        row.appendChild(right);
-        article.appendChild(row);
-      } else if (b.kind === "error") {
-        renderedAny = true;
-        const box = document.createElement("div");
-        box.className = "error-box";
-        box.textContent = b.text || "Error";
-        article.appendChild(box);
+    const key = m.id;
+    activeIds.add(key);
+    const isLastAsst = m.id === lastAsstId;
+    const rev = `${m._rev || 0}:${isLastAsst ? `${state.busy ? 1 : 0}:${state.hostOnline ? 1 : 0}` : ""}`;
+    let entry = renderedNodes.get(key);
+    if (!entry || entry.rev !== rev) {
+      const node = buildMessageNode(m, isLastAsst);
+      if (entry && entry.node.parentNode === els.transcriptInner) {
+        els.transcriptInner.replaceChild(node, entry.node);
+        if (cursor === entry.node) cursor = node;
       }
+      entry = { node, rev };
+      renderedNodes.set(key, entry);
     }
-
-    if (!m._done && !renderedAny) {
-      const working = document.createElement("div");
-      working.className = "working-indicator";
-      working.innerHTML = '<span class="working-dot"></span><span>Working...</span>';
-      article.appendChild(working);
+    if (entry.node !== cursor) {
+      els.transcriptInner.insertBefore(entry.node, cursor);
+    } else {
+      cursor = cursor.nextSibling;
     }
+  }
 
-    if (m._done && m._stopReason !== "aborted" && m._stopReason !== "error") {
-      const hasOutput = blocks.some(
-        (b) => b.kind === "tool" || b.kind === "error" || (b.kind === "text" && (b.text || "").trim()),
-      );
-      if (!hasOutput) {
-        const hasThinking = blocks.some((b) => b.kind === "thinking" && (b.text || "").trim());
-        const notice = document.createElement("div");
-        notice.className = "empty-reply";
-        notice.innerHTML = `<span>${
-          hasThinking ? "Model returned no visible text (thinking only)." : "Model returned an empty response."
-        }</span>`;
-        if (m.id === lastAsstId && !state.busy && state.hostOnline) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "empty-reply-btn";
-          btn.textContent = "Continue";
-          btn.addEventListener("click", () => sendPrompt("Please provide your answer."));
-          notice.appendChild(btn);
-        }
-        article.appendChild(notice);
-      }
+  for (const [id, entry] of renderedNodes) {
+    if (!activeIds.has(id)) {
+      entry.node.remove();
+      renderedNodes.delete(id);
     }
-
-    const usageStr = fmtTurnUsage(m.turnUsage);
-    if (usageStr) {
-      const meta = document.createElement("div");
-      meta.className = "msg-meta";
-      meta.textContent = usageStr;
-      article.appendChild(meta);
-    }
-
-    frag.appendChild(article);
   }
 
   if (state.compacting) {
-    const status = document.createElement("div");
-    status.className = "working-indicator";
-    status.setAttribute("role", "status");
-    status.setAttribute("aria-live", "polite");
-    status.innerHTML = '<span class="working-dot"></span><span>Compacting context...</span>';
-    frag.appendChild(status);
+    if (!compactingNode) {
+      compactingNode = document.createElement("div");
+      compactingNode.className = "working-indicator";
+      compactingNode.setAttribute("role", "status");
+      compactingNode.setAttribute("aria-live", "polite");
+      compactingNode.innerHTML = '<span class="working-dot"></span><span>Compacting context...</span>';
+    }
+    if (compactingNode.parentNode !== els.transcriptInner || compactingNode.nextSibling !== null) {
+      els.transcriptInner.appendChild(compactingNode);
+    }
+  } else if (compactingNode) {
+    compactingNode.remove();
+    compactingNode = null;
   }
-
-  // Keep empty-state element, replace message nodes cleanly.
-  els.transcriptInner.innerHTML = "";
-  els.transcriptInner.appendChild(els.emptyState);
-  els.transcriptInner.appendChild(frag);
 
   if (state.follow) {
     els.transcript.scrollTop = els.transcript.scrollHeight;
   }
+}
+
+function touchMsg(msg) {
+  if (msg) msg._rev = (msg._rev || 0) + 1;
 }
 
 function findMsg(id) {
@@ -450,9 +496,15 @@ function applyDownFrame(frame) {
       scheduleRender();
       break;
     case "history":
+      renderedNodes.clear();
+      for (const node of [...els.transcriptInner.children]) {
+        if (node !== els.emptyState) node.remove();
+      }
+      compactingNode = null;
       state.messages = (frame.messages || []).map((m) => ({
         ...m,
         _done: true,
+        _rev: 1,
         blocks: (m.blocks || []).map((b) => ({ ...b })),
       }));
       scheduleRender();
@@ -460,50 +512,53 @@ function applyDownFrame(frame) {
     case "partial": {
       let msg = findMsg(frame.messageId);
       if (!msg) {
-        msg = { id: frame.messageId, role: "assistant", blocks: [], _done: false };
+        msg = { id: frame.messageId, role: "assistant", blocks: [], _done: false, _rev: 0 };
         state.messages.push(msg);
       }
       msg.blocks = (frame.blocks || []).map((b) => ({ ...b }));
+      touchMsg(msg);
       scheduleRender();
       break;
     }
     case "userMessage":
-      state.messages.push({ id: frame.id, role: "user", text: frame.text });
+      state.messages.push({ id: frame.id, role: "user", text: frame.text, _rev: 1 });
       scheduleRender();
       break;
     case "messageStart":
       if (!findMsg(frame.messageId)) {
-        state.messages.push({ id: frame.messageId, role: "assistant", blocks: [], _done: false });
+        state.messages.push({ id: frame.messageId, role: "assistant", blocks: [], _done: false, _rev: 1 });
       }
       scheduleRender();
       break;
     case "text": {
       let msg = findMsg(frame.messageId);
       if (!msg) {
-        msg = { id: frame.messageId, role: "assistant", blocks: [], _done: false };
+        msg = { id: frame.messageId, role: "assistant", blocks: [], _done: false, _rev: 0 };
         state.messages.push(msg);
       }
       const b = ensureBlock(msg, frame.index, "text");
       b.text = (b.text || "") + (frame.delta || "");
+      touchMsg(msg);
       scheduleRender();
       break;
     }
     case "thinking": {
       let msg = findMsg(frame.messageId);
       if (!msg) {
-        msg = { id: frame.messageId, role: "assistant", blocks: [], _done: false };
+        msg = { id: frame.messageId, role: "assistant", blocks: [], _done: false, _rev: 0 };
         state.messages.push(msg);
       }
       const b = ensureBlock(msg, frame.index, "thinking");
       b.text = (b.text || "") + (frame.delta || "");
       b._open = true;
+      touchMsg(msg);
       scheduleRender();
       break;
     }
     case "toolStart": {
       let msg = findMsg(frame.messageId);
       if (!msg) {
-        msg = { id: frame.messageId, role: "assistant", blocks: [], _done: false };
+        msg = { id: frame.messageId, role: "assistant", blocks: [], _done: false, _rev: 0 };
         state.messages.push(msg);
       }
       const existing = (msg.blocks || []).find((x) => x.toolCallId === frame.toolCallId);
@@ -516,6 +571,7 @@ function applyDownFrame(frame) {
           summary: frame.summary,
           status: "running",
         });
+        touchMsg(msg);
       }
       scheduleRender();
       break;
@@ -525,6 +581,7 @@ function applyDownFrame(frame) {
         const b = (state.messages[i].blocks || []).find((x) => x.toolCallId === frame.toolCallId);
         if (b) {
           b.progress = frame.action;
+          touchMsg(state.messages[i]);
           scheduleRender();
           break;
         }
@@ -537,6 +594,7 @@ function applyDownFrame(frame) {
           b.status = frame.isError ? "error" : "done";
           b.isError = frame.isError;
           b.progress = undefined;
+          touchMsg(state.messages[i]);
           scheduleRender();
           break;
         }
@@ -554,6 +612,7 @@ function applyDownFrame(frame) {
         for (const b of msg.blocks || []) {
           if (b.kind === "thinking") b._open = !hasOutput && frame.stopReason !== "aborted";
         }
+        touchMsg(msg);
       }
       state.busy = false;
       setStatusUI();
@@ -593,16 +652,19 @@ function sendUp(frame) {
 
 function sendPrompt(text) {
   const trimmed = text.trim();
-  if (!trimmed || !state.hostOnline) return;
+  if (!trimmed || !state.hostOnline) return false;
   if (trimmed.startsWith("/")) {
     alert("Slash commands are disabled in remote mode.");
-    return;
+    return false;
   }
   state.follow = true;
   sendUp({ type: "send", text: trimmed });
+  return true;
 }
 
 function connectWs() {
+  clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = null;
   if (state.ws) {
     try {
       state.ws.close();
@@ -615,6 +677,7 @@ function connectWs() {
   state.ws = ws;
 
   ws.addEventListener("open", () => {
+    if (state.ws !== ws) return;
     state.reconnectAttempt = 0;
     clearInterval(state.pingTimer);
     state.pingTimer = setInterval(() => {
@@ -624,6 +687,7 @@ function connectWs() {
   });
 
   ws.addEventListener("message", (ev) => {
+    if (state.ws !== ws) return;
     if (ev.data === "pong") return;
     let msg;
     try {
@@ -660,6 +724,7 @@ function connectWs() {
   });
 
   ws.addEventListener("close", (ev) => {
+    if (state.ws !== ws) return;
     clearInterval(state.pingTimer);
     if (ev.code === 4002) {
       // Revoked by desktop
@@ -676,6 +741,27 @@ function connectWs() {
     state.reconnectTimer = setTimeout(connectWs, delay);
   });
 }
+
+function wakeReconnect() {
+  if (!state.authenticated) return;
+  const rs = state.ws?.readyState;
+  if (rs === WebSocket.OPEN) {
+    try {
+      state.ws.send("ping");
+    } catch {
+      connectWs();
+    }
+    return;
+  }
+  if (rs === WebSocket.CONNECTING) return;
+  state.reconnectAttempt = 0;
+  connectWs();
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") wakeReconnect();
+});
+window.addEventListener("online", wakeReconnect);
 
 function showAuth(errorMsg) {
   els.authView.classList.remove("hidden");
@@ -773,7 +859,7 @@ els.composer.addEventListener("submit", (ev) => {
   if (state.busy || state.compacting || !state.hostOnline) return;
   const text = els.promptInput.value;
   if (!text.trim()) return;
-  sendPrompt(text);
+  if (!sendPrompt(text)) return;
   els.promptInput.value = "";
   if (!state.manualHeight) {
     els.promptInput.style.height = "auto";
